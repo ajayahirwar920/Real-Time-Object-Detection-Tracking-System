@@ -108,7 +108,3 @@ No face recognition or identification of people.
 ## Future work (NOT implemented)
 Custom-trained classes, appearance Re-ID, INT8 quantization benchmark, multi-camera, heatmaps,
 REST API, database, edge devices (Raspberry Pi/Jetson), GPU/TensorRT.
-
-## Licensing
-Code: [your licence]. Model weights derive from Ultralytics YOLOv8 (AGPL-3.0). Check the
-licence terms before any commercial use. Apache-licensed alternatives exist (e.g. YOLOX).
