@@ -11,6 +11,8 @@ pinned: false
 Detects, tracks and counts objects from a webcam, video file or image, on a **low-end laptop
 (Intel i3-U, 4 GB RAM, no GPU)**. Runs fully locally.
 
+## Here is the deployed model: https://ahirajay0108-real-time-object-detection-tracking.static.hf.space
+
 ## Why this project
 Most tutorials call `model.track()` on a GPU. This project is built for constrained hardware:
 a hand-written ONNX inference pipeline, a ByteTrack-style tracker written from scratch,
