@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VisionTrack - real-time object detection and tracking</title>
+<style>
+:root{--bg:#0B1220;--panel:#111A2E;--line:#1F2A44;--tx:#E5E7EB;--mu:#94A3B8;--teal:#0D9488;--amb:#F59E0B;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.5 "Segoe UI",system-ui,sans-serif}
+main{max-width:1180px;margin:0 auto;padding:18px}
+header{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;padding:14px 18px;border-radius:14px;border:1px solid var(--line);background:linear-gradient(90deg,#111A2E,#0F2A33)}
+h1{margin:0;font-size:1.3rem}h1 b{color:var(--teal)}
+.sub{color:var(--mu);font-size:.85rem}
+.pill{padding:4px 12px;border-radius:999px;font-size:.8rem;background:rgba(148,163,184,.15);color:var(--mu)}
+.pill.on{background:rgba(13,148,136,.2);color:#2DD4BF}
+.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:12px 0}
+.card,.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.card span{display:block;color:var(--mu);font-size:.78rem}.card b{font-size:1.7rem}
+.grid{display:grid;grid-template-columns:1fr 290px;gap:12px}
+.stage{background:#000;border:1px solid var(--line);border-radius:12px;overflow:hidden;position:relative;min-height:240px}
+canvas{display:block;width:100%;height:auto}
+#msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:20px;color:var(--mu)}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+button,.file{background:var(--panel);color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:8px 14px;font:inherit;cursor:pointer}
+button.go{background:var(--teal);border-color:var(--teal);color:#fff}
+button:disabled{opacity:.45;cursor:default}
+button:focus-visible,input:focus-visible,.file:focus-within{outline:2px solid #2DD4BF;outline-offset:2px}
+.file input{display:none}
+label{display:flex;justify-content:space-between;gap:8px;align-items:center;margin:8px 0;font-size:.88rem}
+input[type=range]{width:140px;accent-color:var(--teal)}
+.row{display:flex;justify-content:space-between;font-size:.85rem;margin-top:8px}
+.meter{height:6px;border-radius:4px;background:var(--line);margin-top:3px}.meter i{display:block;height:6px;border-radius:4px;background:var(--teal)}
+h2{margin:0 0 4px;font-size:.95rem}
+.note{color:var(--mu);font-size:.8rem;margin-top:14px}
+@media(max-width:860px){.grid{grid-template-columns:1fr}.cards{grid-template-columns:repeat(2,1fr)}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div><h1>Vision<b>Track</b></h1><div class="sub">Real-time object detection and tracking, running in your browser</div></div>
+  <div><span class="pill">YOLOv8n &middot; ONNX Runtime Web</span> <span class="pill" id="state">Idle</span></div>
+</header>
+
+<div class="cards">
+  <div class="card"><span>Live objects</span><b id="cLive">0</b></div>
+  <div class="card"><span>Total tracked (unique IDs)</span><b id="cTotal">0</b></div>
+  <div class="card"><span>Frames per second</span><b id="cFps">0.0</b></div>
+  <div class="card"><span>Detector time (ms per run)</span><b id="cMs">0</b></div>
+</div>
+
+<div class="bar">
+  <button class="go" id="bCam">Start camera</button>
+  <label class="file" tabindex="0">Process a video file<input type="file" id="fVid" accept="video/*"></label>
+  <button id="bStop" disabled>Stop</button>
+  <button id="bReset">Reset session</button>
+</div>
+
+<div class="grid">
+  <div class="stage"><canvas id="cv" width="640" height="480"></canvas><div id="msg">Loading model...</div></div>
+  <aside>
+    <div class="panel">
+      <h2>Settings</h2>
+      <label>Confidence <input type="range" id="conf" min="0.1" max="0.9" step="0.05" value="0.45"><b id="confV">0.45</b></label>
+      <label>Bounding boxes <input type="checkbox" id="tBox" checked></label>
+      <label>Labels and confidence <input type="checkbox" id="tLab" checked></label>
+      <label>Trajectories <input type="checkbox" id="tTrail" checked></label>
+      <label>Counting line <input type="checkbox" id="tLine"></label>
+      <label>Line position <input type="range" id="linePos" min="10" max="90" value="50"><b id="linePosV">50%</b></label>
+      <label>Swap IN / OUT <input type="checkbox" id="tFlip"></label>
+    </div>
+    <div class="panel" style="margin-top:12px">
+      <h2>Unique objects by class</h2><div id="byClass" class="sub">Nothing tracked yet.</div>
+      <h2 style="margin-top:14px">Line crossings</h2>
+      <div class="row"><span>IN</span><b id="lIn">0</b></div><div class="row"><span>OUT</span><b id="lOut">0</b></div>
+    </div>
+  </aside>
+</div>
+
+<p class="note">Everything runs on your device: video is never uploaded or saved. The model knows the 80 COCO classes only, so unfamiliar objects get the nearest known label. Speed depends on your hardware; the numbers above are measured live, not promised. Browser edition of the Python project (the full Streamlit dashboard runs locally).</p>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
+<script>
+"use strict";
+const NAMES="person,bicycle,car,motorcycle,airplane,bus,train,truck,boat,traffic light,fire hydrant,stop sign,parking meter,bench,bird,cat,dog,horse,sheep,cow,elephant,bear,zebra,giraffe,backpack,umbrella,handbag,tie,suitcase,frisbee,skis,snowboard,sports ball,kite,baseball bat,baseball glove,skateboard,surfboard,tennis racket,bottle,wine glass,cup,fork,knife,spoon,bowl,banana,apple,sandwich,orange,broccoli,carrot,hot dog,pizza,donut,cake,chair,couch,potted plant,bed,dining table,toilet,tv,laptop,mouse,remote,keyboard,cell phone,microwave,oven,toaster,sink,refrigerator,book,clock,vase,scissors,teddy bear,hair drier,toothbrush".split(",");
+const $=id=>document.getElementById(id), cv=$("cv"), ctx=cv.getContext("2d");
+const S=320, N=2100;                       // model input size and number of candidate boxes (40^2+20^2+10^2)
+
+/* ---------- 1. Detector: letterbox -> ONNX -> decode -> NMS ---------- */
+let session=null, inName="";
+const lb=document.createElement("canvas"); lb.width=lb.height=S;
+const lbx=lb.getContext("2d",{willReadFrequently:true});
+
+async function loadModel(){
+  ort.env.wasm.numThreads = self.crossOriginIsolated ? 2 : 1;   // >1 thread needs cross-origin isolation
+  session=await ort.InferenceSession.create("yolov8n.onnx",{executionProviders:["wasm"],graphOptimizationLevel:"all"});
+  inName=session.inputNames[0];
+}
+function iou(a,b){
+  const w=Math.min(a[2],b[2])-Math.max(a[0],b[0]), h=Math.min(a[3],b[3])-Math.max(a[1],b[1]);
+  if(w<=0||h<=0) return 0;
+  const i=w*h; return i/((a[2]-a[0])*(a[3]-a[1])+(b[2]-b[0])*(b[3]-b[1])-i);
+}
+async function detect(src,W,H,minConf){
+  const r=Math.min(S/H,S/W), nw=Math.round(W*r), nh=Math.round(H*r), px=Math.floor((S-nw)/2), py=Math.floor((S-nh)/2);
+  lbx.fillStyle="rgb(114,114,114)"; lbx.fillRect(0,0,S,S);        // grey padding, same value YOLO was trained with
+  lbx.drawImage(src,px,py,nw,nh);
+  const d=lbx.getImageData(0,0,S,S).data, t=new Float32Array(3*S*S), A=S*S;
+  for(let i=0;i<A;i++){ t[i]=d[4*i]/255; t[A+i]=d[4*i+1]/255; t[2*A+i]=d[4*i+2]/255; }   // RGB, 0-1, channels first
+  const out=(await session.run({[inName]:new ort.Tensor("float32",t,[1,3,S,S])}))[session.outputNames[0]].data; // [84][2100]
+  const c=[];
+  for(let i=0;i<N;i++){
+    let best=0,k=0;
+    for(let j=0;j<80;j++){ const v=out[(4+j)*N+i]; if(v>best){best=v;k=j;} }
+    if(best<minConf) continue;
+    const cx=out[i],cy=out[N+i],w=out[2*N+i],h=out[3*N+i];
+    c.push([Math.max(0,(cx-w/2-px)/r),Math.max(0,(cy-h/2-py)/r),Math.min(W,(cx+w/2-px)/r),Math.min(H,(cy+h/2-py)/r),best,k]);
+  }
+  c.sort((a,b)=>b[4]-a[4]);
+  const keep=[];                                                    // class-agnostic NMS: one box per object
+  for(const b of c) if(keep.every(k=>iou(k,b)<0.5)) keep.push(b);
+  return keep;
+}
+
+/* ---------- 2. Tracker: Kalman + Hungarian + two-pass matching ---------- */
+function hungarian(cost){                    // minimal-cost one-to-one assignment, returns [[row,col],...]
+  const n=cost.length, m=n?cost[0].length:0; if(!n||!m) return [];
+  const tr=n>m, a=tr?cost[0].map((_,j)=>cost.map(r=>r[j])):cost, R=a.length, C=a[0].length;
+  const u=Array(R+1).fill(0), v=Array(C+1).fill(0), p=Array(C+1).fill(0), way=Array(C+1).fill(0);
+  for(let i=1;i<=R;i++){
+    p[0]=i; let j0=0; const minv=Array(C+1).fill(Infinity), used=Array(C+1).fill(false);
+    do{ used[j0]=true; const i0=p[j0]; let d=Infinity,j1=0;
+      for(let j=1;j<=C;j++) if(!used[j]){ const cur=a[i0-1][j-1]-u[i0]-v[j]; if(cur<minv[j]){minv[j]=cur;way[j]=j0;} if(minv[j]<d){d=minv[j];j1=j;} }
+      for(let j=0;j<=C;j++) if(used[j]){u[p[j]]+=d;v[j]-=d;} else minv[j]-=d;
+      j0=j1; }while(p[j0]!==0);
+    do{ const j1=way[j0]; p[j0]=p[j1]; j0=j1; }while(j0);
+  }
+  const res=[]; for(let j=1;j<=C;j++) if(p[j]) res.push(tr?[j-1,p[j]-1]:[p[j]-1,j-1]); return res;
+}
+class KF1{                                   // 1-D constant-velocity Kalman filter (position + velocity)
+  constructor(z,r,qp,qv){this.p=z;this.v=0;this.a=10;this.b=0;this.c=1000;this.r=r;this.qp=qp;this.qv=qv;}
+  predict(){this.p+=this.v;const a=this.a+2*this.b+this.c+this.qp;this.b+=this.c;this.a=a;this.c+=this.qv;}
+  update(z){const s=this.a+this.r,k0=this.a/s,k1=this.b/s,y=z-this.p;this.p+=k0*y;this.v+=k1*y;
+    const a=(1-k0)*this.a,b=(1-k0)*this.b,c=this.c-k1*this.b;this.a=a;this.b=b;this.c=c;}
+}
+class Track{
+  constructor(d){const[x1,y1,x2,y2,conf,cls]=d;
+    this.f=[new KF1((x1+x2)/2,10,1,.1),new KF1((y1+y2)/2,10,1,.1),new KF1(x2-x1,20,1,.1),new KF1(y2-y1,20,1,.1)];
+    this.conf=conf;this.hist=[cls];this.cls=cls;this.id=0;this.hits=1;this.lost=0;this.trail=[];}
+  get box(){const[cx,cy,w,h]=this.f.map(k=>k.p);return[cx-w/2,cy-h/2,cx+w/2,cy+h/2];}
+  predict(){if(this.lost>0)this.f.forEach(k=>k.v*=0.7);this.f.forEach(k=>{k.predict();});this.f[2].p=Math.max(1,this.f[2].p);this.f[3].p=Math.max(1,this.f[3].p);this.lost++;}
+  update(d){const[x1,y1,x2,y2,conf,cls]=d;[(x1+x2)/2,(y1+y2)/2,x2-x1,y2-y1].forEach((z,i)=>this.f[i].update(z));
+    this.conf=conf;this.hist.push(cls);if(this.hist.length>10)this.hist.shift();
+    const cnt={};this.hist.forEach(c=>cnt[c]=(cnt[c]||0)+1);this.cls=+Object.keys(cnt).sort((a,b)=>cnt[b]-cnt[a])[0];
+    this.hits++;this.lost=0;}
+}
+class Tracker{
+  constructor(){this.reset();this.high=.45;this.low=.2;this.minHits=3;this.maxAge=60;}
+  reset(){this.tracks=[];this.nextId=1;}
+  match(trs,dets,minIou){                    // Hungarian on cost = 1 - IoU (+0.30 if the class differs)
+    if(!trs.length||!dets.length) return{m:[],ut:trs.map((_,i)=>i),ud:dets.map((_,i)=>i)};
+    const cost=trs.map(t=>dets.map(d=>1-iou(t.box,d)+(t.cls!==d[5]?.3:0)));
+    const m=[],ut=new Set(trs.keys()),ud=new Set(dets.keys());
+    for(const[r,c]of hungarian(cost)) if(cost[r][c]<=1-minIou){m.push([r,c]);ut.delete(r);ud.delete(c);}
+    return{m,ut:[...ut],ud:[...ud]};
+  }
+  update(dets){
+    const hi=dets.filter(d=>d[4]>=this.high), lo=dets.filter(d=>d[4]>=this.low&&d[4]<this.high);
+    this.tracks.forEach(t=>t.predict());
+    const r1=this.match(this.tracks,hi,.3); r1.m.forEach(([t,d])=>this.tracks[t].update(hi[d]));
+    const cand=r1.ut.map(i=>this.tracks[i]).filter(t=>t.id>0);        // second round: weak boxes rescue hidden objects
+    const r2=this.match(cand,lo,.4); r2.m.forEach(([t,d])=>cand[t].update(lo[d]));
+    r1.ud.forEach(i=>this.tracks.push(new Track(hi[i])));
+    for(const t of this.tracks) if(t.id===0&&t.hits>=this.minHits) t.id=this.nextId++;   // ID only after 3 hits
+    this.tracks=this.tracks.filter(t=>!(t.id===0&&t.lost>0)&&t.lost<=this.maxAge);
+    return this.tracks.filter(t=>t.id>0&&t.lost===0);
+  }
+  get total(){return this.nextId-1;}
+}
+
+/* ---------- 3. Counter: unique IDs per class and line crossing ---------- */
+const st={idClass:new Map(),side:new Map(),inN:0,outN:0};
+function resetStats(){st.idClass.clear();st.side.clear();st.inN=st.outN=0;trk.reset();render();}
+
+/* ---------- 4. Session loop ---------- */
+const trk=new Tracker(); let running=false, stream=null, url=null, fpsAvg=0, msAvg=0;
+const vid=document.createElement("video"); vid.muted=true; vid.playsInline=true;
+const setState=(t,on)=>{$("state").textContent=t;$("state").classList.toggle("on",!!on);};
+const showMsg=t=>{$("msg").style.display=t?"flex":"none";$("msg").textContent=t||"";};
+const color=id=>`hsl(${(id*47)%360} 80% 62%)`;
+
+async function begin(){
+  await vid.play(); running=true; $("bStop").disabled=false; $("bCam").disabled=true; setState("Detecting",true); showMsg("");
+  const sc=Math.min(1,640/vid.videoWidth); cv.width=Math.round(vid.videoWidth*sc); cv.height=Math.round(vid.videoHeight*sc);
+  let prev=performance.now(), tick=0;
+  while(running){
+    if(vid.ended) break;
+    const W=cv.width,H=cv.height; ctx.drawImage(vid,0,0,W,H);
+    trk.high=+$("conf").value; trk.low=Math.max(.1,+(trk.high*.45).toFixed(2));
+    const t0=performance.now(); const dets=await detect(cv,W,H,trk.low); msAvg=msAvg?.9*msAvg+.1*(performance.now()-t0):performance.now()-t0;
+    const tr=trk.update(dets), ly=H*$("linePos").value/100;
+    for(const t of tr){
+      const[x1,y1,x2,y2]=t.box, cx=(x1+x2)/2, cy=(y1+y2)/2; st.idClass.set(t.id,t.cls);
+      t.trail.push([cx,cy]); if(t.trail.length>40)t.trail.shift();
+      const dist=cy-ly;                                           // line crossing: sign flip outside an 8 px dead-band
+      if($("tLine").checked&&Math.abs(dist)>=8){const s=dist>0?1:-1,p=st.side.get(t.id);st.side.set(t.id,s);
+        if(p&&p!==s){const down=s>0;(down!==$("tFlip").checked)?st.inN++:st.outN++;}}
+      const c=color(t.id); ctx.strokeStyle=c; ctx.fillStyle=c; ctx.lineWidth=2;
+      if($("tBox").checked) ctx.strokeRect(x1,y1,x2-x1,y2-y1);
+      if($("tLab").checked){ctx.font="14px sans-serif";ctx.fillText(`#${t.id} ${NAMES[t.cls]} ${t.conf.toFixed(2)}`,x1,Math.max(14,y1-5));}
+      if($("tTrail").checked&&t.trail.length>1){ctx.beginPath();t.trail.forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y));ctx.stroke();}
+    }
+    if($("tLine").checked){ctx.strokeStyle="#EF4444";ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(0,ly);ctx.lineTo(W,ly);ctx.stroke();}
+    const now=performance.now(); fpsAvg=fpsAvg?.9*fpsAvg+.1*(1000/(now-prev)):1000/(now-prev); prev=now;
+    if(++tick%5===0) render(tr.length);
+    await new Promise(r=>requestAnimationFrame(r));
+  }
+  end(vid.ended?"Finished":"Stopped");
+}
+function render(live=0){
+  $("cLive").textContent=live; $("cTotal").textContent=trk.total; $("cFps").textContent=fpsAvg.toFixed(1); $("cMs").textContent=Math.round(msAvg);
+  $("lIn").textContent=st.inN; $("lOut").textContent=st.outN;
+  const cnt={}; st.idClass.forEach(c=>cnt[NAMES[c]]=(cnt[NAMES[c]]||0)+1);
+  const rows=Object.entries(cnt).sort((a,b)=>b[1]-a[1]).slice(0,8), top=rows.length?rows[0][1]:1;
+  $("byClass").innerHTML=rows.length?rows.map(([n,v])=>`<div class="row"><span>${n}</span><b>${v}</b></div><div class="meter"><i style="width:${100*v/top}%"></i></div>`).join(""):"Nothing tracked yet.";
+}
+function end(label){                          // always release the camera and any file URL
+  running=false; if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;}
+  vid.pause(); vid.srcObject=null; if(url){URL.revokeObjectURL(url);url=null;}
+  $("bStop").disabled=true; $("bCam").disabled=false; setState(label,false); render(); showMsg("Press Start camera or choose a video file.");
+}
+async function startCam(){
+  try{ stream=await navigator.mediaDevices.getUserMedia({video:{width:640,height:480},audio:false}); vid.srcObject=stream; await begin(); }
+  catch(e){ end("Idle"); showMsg("Camera unavailable: "+(e.name==="NotAllowedError"?"permission was denied. Allow camera access in the browser address bar and try again.":e.message)); }
+}
+async function startFile(f){
+  try{ url=URL.createObjectURL(f); vid.src=url; await vid.play(); vid.pause(); vid.currentTime=0; await begin(); }
+  catch(e){ end("Idle"); showMsg("This video could not be played by your browser. Try an MP4 (H.264) file."); }
+}
+
+$("bCam").onclick=startCam; $("fVid").onchange=e=>{if(e.target.files[0]&&!running)startFile(e.target.files[0]);e.target.value="";};
+$("bStop").onclick=()=>{running=false;}; $("bReset").onclick=resetStats;
+$("conf").oninput=e=>$("confV").textContent=(+e.target.value).toFixed(2);
+$("linePos").oninput=e=>$("linePosV").textContent=e.target.value+"%";
+loadModel().then(()=>showMsg("Model ready. Press Start camera or choose a video file."))
+  .catch(e=>showMsg("Could not load the model (yolov8n.onnx must sit next to index.html): "+e.message));
+</script>
+</body>
+</html>

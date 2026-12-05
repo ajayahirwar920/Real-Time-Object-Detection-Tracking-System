@@ -1,0 +1,11 @@
+opencv-python-headless
+streamlit-webrtc
+opencv-python 
+numpy
+onnxruntime
+scipy
+streamlit
+plotly
+pandas
+pyyaml
+pytest

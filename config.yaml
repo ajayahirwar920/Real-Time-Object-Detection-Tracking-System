@@ -1,0 +1,14 @@
+model:
+  path: models/yolov8n.onnx
+  onnx_threads: 2
+
+camera:
+  width: 640
+  height: 480
+
+tracking:
+  conf:0.45
+  max_age: 60
+
+processing:
+  detect_every: 1
